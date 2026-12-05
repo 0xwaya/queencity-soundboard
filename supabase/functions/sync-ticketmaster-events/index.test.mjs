@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
     .replace(/^import \{ createClient \} from .*;\n/m, "")
-    .replace(/export default \{ fetch: handler \};/, "globalThis.sync = { fetchTicketmasterEvents, selectEligibleEvents };");
+    .replace(/export default \{ fetch: handler \};/, "globalThis.sync = { fetchTicketmasterEvents, selectEligibleEvents, pickHeroImage };");
 
 function loadSync(fetch) {
     const context = { Deno: { env: { get: () => "test-key" } }, fetch, URL, URLSearchParams, Date, console };
@@ -101,4 +101,23 @@ test("selection drops add-on listings and second listings for the same venue and
     assert.equal(result.skipped.addOnListing, 1);
     // More than the old ten-per-category cap now fits.
     assert.equal(names.length, 16);
+});
+
+test("hero image is a card-sized 16:9 asset instead of the giant source file", () => {
+    const { pickHeroImage } = loadSync(async () => ({ ok: true, json: async () => ({}) }));
+    const image = (name, ratio, width, extra = {}) => ({ url: `https://s1.ticketm.net/dam/a/${name}.jpg`, ratio, width, ...extra });
+    const images = [
+        image("source", "16_9", 2426),
+        image("large", "16_9", 2048),
+        image("retina", "16_9", 1024),
+        image("portrait", "16_9", 640),
+        image("small", "16_9", 305),
+        image("square", "1_1", 1024),
+        image("fallback", "16_9", 1024, { fallback: true }),
+    ];
+    assert.equal(pickHeroImage(images), "https://s1.ticketm.net/dam/a/retina.jpg");
+    assert.equal(pickHeroImage([image("source", "16_9", 2426), image("large", "16_9", 2048)]), "https://s1.ticketm.net/dam/a/large.jpg");
+    assert.equal(pickHeroImage([image("tiny", "16_9", 305), image("square", "3_2", 500)]), "https://s1.ticketm.net/dam/a/square.jpg");
+    assert.equal(pickHeroImage([image("fallback", "16_9", 1024, { fallback: true })]), null);
+    assert.equal(pickHeroImage(undefined), null);
 });

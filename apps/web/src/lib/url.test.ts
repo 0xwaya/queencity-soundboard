@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeHttpsUrl, normalizeImageUrl } from "@/lib/url";
+import { isRemoteImageUrl, normalizeHttpsUrl, normalizeImageUrl } from "@/lib/url";
 
 describe("normalizeHttpsUrl", () => {
   it("returns normalized HTTPS URLs", () => {
@@ -40,5 +40,16 @@ describe("normalizeImageUrl", () => {
     expect(normalizeImageUrl("http://insecure.test/x.jpg")).toBeNull();
     expect(normalizeImageUrl("javascript:alert(1)")).toBeNull();
     expect(normalizeImageUrl(null)).toBeNull();
+  });
+});
+
+describe("isRemoteImageUrl", () => {
+  it("treats absolute HTTPS URLs as remote", () => {
+    expect(isRemoteImageUrl("https://s1.ticketm.net/dam/a/abc/hero.jpg")).toBe(true);
+    expect(isRemoteImageUrl("https://i.ticketweb.com/i/00/hero.jpg")).toBe(true);
+  });
+
+  it("treats site-relative paths as local", () => {
+    expect(isRemoteImageUrl("/proyecto-uno-live.jpg")).toBe(false);
   });
 });
