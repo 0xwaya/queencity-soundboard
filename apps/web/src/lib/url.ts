@@ -25,3 +25,11 @@ export function normalizeImageUrl(value?: string | null): string | null {
 
   return normalizeHttpsUrl(candidate);
 }
+
+/**
+ * True for third-party (absolute HTTPS) image URLs such as Ticketmaster or TicketWeb art. These are
+ * loaded straight from the host and never routed through Vercel Image Optimization, which is metered.
+ */
+export function isRemoteImageUrl(value: string): boolean {
+  return /^https:\/\//i.test(value);
+}

@@ -91,7 +91,11 @@ const GENRE_TO_CATEGORY: Record<string, string> = {
   comedy: "comedy",
 };
 
-/** Widest non-fallback 16:9 asset, which suits a wide card backdrop; falls back to the widest image. */
+/**
+ * Event art is hot-linked straight from Ticketmaster (no Vercel image optimization), so pick a
+ * file sized for a card backdrop rather than the 2048px+ source: the widest non-fallback 16:9
+ * asset up to 1024px (at least 640px), else the narrowest wider 16:9 asset, else the widest image.
+ */
 function pickHeroImage(images?: TicketmasterImage[]): string | null {
   const usable = (images ?? []).filter((image) => {
     if (!image.url || image.fallback) return false;
@@ -104,8 +108,9 @@ function pickHeroImage(images?: TicketmasterImage[]): string | null {
   if (usable.length === 0) return null;
 
   const byWidthDesc = [...usable].sort((left, right) => (right.width ?? 0) - (left.width ?? 0));
-  const wide = byWidthDesc.find((image) => image.ratio === "16_9" && (image.width ?? 0) >= 1024);
-  return (wide ?? byWidthDesc[0]).url ?? null;
+  const wide = byWidthDesc.filter((image) => image.ratio === "16_9" && (image.width ?? 0) >= 640);
+  const preferred = wide.find((image) => (image.width ?? 0) <= 1024) ?? wide[wide.length - 1];
+  return (preferred ?? byWidthDesc[0]).url ?? null;
 }
 
 function resolveCategory(classifications?: TicketmasterClassification[]): string {
