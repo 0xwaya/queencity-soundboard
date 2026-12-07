@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
     .replace(/^import \{ createClient \} from .*;\n/m, "")
-    .replace(/export default \{ fetch: handler \};/, "globalThis.sync = { fetchTicketmasterEvents, selectEligibleEvents, pickHeroImage };");
+    .replace(/export default \{ fetch: handler \};/, "globalThis.sync = { fetchTicketmasterEvents, selectEligibleEvents, pickHeroImage, resolveEventSchedule };");
 
 function loadSync(fetch) {
     const context = { Deno: { env: { get: () => "test-key" } }, fetch, URL, URLSearchParams, Date, console };
@@ -120,4 +120,35 @@ test("hero image is a card-sized 16:9 asset instead of the giant source file", (
     assert.equal(pickHeroImage([image("tiny", "16_9", 305), image("square", "3_2", 500)]), "https://s1.ticketm.net/dam/a/square.jpg");
     assert.equal(pickHeroImage([image("fallback", "16_9", 1024, { fallback: true })]), null);
     assert.equal(pickHeroImage(undefined), null);
+});
+
+test("schedule prefers the announced show time over Ticketmaster's doors-time start", () => {
+    const { resolveEventSchedule } = loadSync(() => { throw new Error("unexpected request"); });
+    const schedule = resolveEventSchedule({
+        id: "x",
+        name: "Doors act",
+        pleaseNote: "7:00 PM doors / 8:00 PM show",
+        dates: { timezone: "America/New_York", start: { dateTime: "2026-10-01T23:00:00Z", localDate: "2026-10-01" } },
+    });
+    assert.equal(schedule.doorsLabel, "7:00 PM");
+    assert.equal(schedule.showLabel, "8:00 PM");
+    assert.equal(schedule.eventDate, "2026-10-02T00:00:00.000Z");
+    assert.equal(schedule.description, "Doors 7:00 PM \u00b7 Show 8:00 PM ET");
+});
+
+test("schedule infers doors from dates.access and falls back to Ticketmaster's start", () => {
+    const { resolveEventSchedule } = loadSync(() => { throw new Error("unexpected request"); });
+    const inferred = resolveEventSchedule({
+        id: "x",
+        name: "Access window",
+        dates: { start: { dateTime: "2026-12-01T01:00:00Z" }, access: { startDateTime: "2026-11-30T23:30:00Z" } },
+    });
+    assert.equal(inferred.doorsLabel, "6:30 PM");
+    assert.equal(inferred.showLabel, "8:00 PM");
+    assert.equal(inferred.eventDate, "2026-12-01T01:00:00.000Z");
+
+    const plain = resolveEventSchedule({ id: "y", name: "No notes", dates: { start: { dateTime: "2026-10-01T23:00:00Z" } } });
+    assert.equal(plain.description, null);
+    assert.equal(plain.eventDate, "2026-10-01T23:00:00.000Z");
+    assert.equal(plain.timeZone, "America/New_York");
 });
