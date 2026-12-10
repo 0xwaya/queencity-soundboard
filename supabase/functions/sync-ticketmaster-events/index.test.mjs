@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
     .replace(/^import \{ createClient \} from .*;\n/m, "")
-    .replace(/export default \{ fetch: handler \};/, "globalThis.sync = { fetchTicketmasterEvents, selectEligibleEvents, pickHeroImage, resolveEventSchedule };");
+    .replace(/export default \{ fetch: handler \};/, "globalThis.sync = { fetchTicketmasterEvents, selectEligibleEvents, pickHeroImage, resolveEventSchedule, chooseScheduleDescription, applyScheduleDescription };");
 
 function loadSync(fetch) {
     const context = { Deno: { env: { get: () => "test-key" } }, fetch, URL, URLSearchParams, Date, console };
@@ -151,4 +151,151 @@ test("schedule infers doors from dates.access and falls back to Ticketmaster's s
     assert.equal(plain.description, null);
     assert.equal(plain.eventDate, "2026-10-01T23:00:00.000Z");
     assert.equal(plain.timeZone, "America/New_York");
+});
+
+test("a normal evening dates.access show stays on that evening", () => {
+    const { resolveEventSchedule } = loadSync(() => { throw new Error("unexpected request"); });
+    // 7:00 PM doors, 8:30 PM show, America/New_York (EST in December). localDate is the
+    // venue date of the start instant; dateTime is that same instant in UTC.
+    const schedule = resolveEventSchedule({
+        id: "evening",
+        name: "Evening bill",
+        dates: {
+            timezone: "America/New_York",
+            start: { dateTime: "2026-12-12T01:30:00Z", localDate: "2026-12-11", localTime: "20:30:00" },
+            access: { startDateTime: "2026-12-12T00:00:00Z" },
+        },
+    });
+    assert.equal(schedule.doorsLabel, "7:00 PM");
+    assert.equal(schedule.showLabel, "8:30 PM");
+    assert.equal(schedule.eventDate, "2026-12-12T01:30:00.000Z");
+    assert.equal(schedule.description, "Doors 7:00 PM \u00b7 Show 8:30 PM ET");
+});
+
+test("an overnight dates.access show stays on the morning after doors", () => {
+    const { resolveEventSchedule, selectEligibleEvents } = loadSync(() => { throw new Error("unexpected request"); });
+    // Doors Friday 11:00 PM EST, show Saturday 12:30 AM EST. start.localDate/localTime/dateTime
+    // are that Saturday morning; access.startDateTime is the Friday night door.
+    const overnight = {
+        id: "late",
+        name: "Late bill",
+        dates: {
+            timezone: "America/New_York",
+            start: { dateTime: "2026-12-12T05:30:00Z", localDate: "2026-12-12", localTime: "00:30:00" },
+            access: { startDateTime: "2026-12-12T04:00:00Z" },
+        },
+    };
+    const schedule = resolveEventSchedule(overnight);
+    assert.equal(schedule.doorsLabel, "11:00 PM");
+    assert.equal(schedule.showLabel, "12:30 AM");
+    assert.equal(schedule.eventDate, "2026-12-12T05:30:00.000Z");
+    assert.equal(schedule.description, "Doors 11:00 PM \u00b7 Show 12:30 AM ET");
+
+    const derived = resolveEventSchedule({
+        id: "late-derived",
+        name: "Late bill",
+        dates: {
+            timezone: "America/New_York",
+            start: { dateTime: "2026-12-12T05:30:00Z" },
+            access: { startDateTime: "2026-12-12T04:00:00Z" },
+        },
+    });
+    assert.equal(derived.eventDate, "2026-12-12T05:30:00.000Z");
+
+    const late = show("Late bill", "Bogart's", "2026-12-12T05:30:00Z", 1, "late");
+    late.event.dates.timezone = "America/New_York";
+    late.event.dates.start.localDate = "2026-12-12";
+    late.event.dates.start.localTime = "00:30:00";
+    late.event.dates.access = { startDateTime: "2026-12-12T04:00:00Z" };
+    const sameSlot = show("Late bill copy", "Bogart's", "2026-12-12T05:30:00Z", 2, "copy");
+    sameSlot.event.dates.timezone = "America/New_York";
+    sameSlot.event.dates.access = { startDateTime: "2026-12-12T04:00:00Z" };
+    // A different listing at the instant the bug would use (Sunday 12:30 AM).
+    const nextMorning = show("Next listing", "Bogart's", "2026-12-13T05:30:00Z", 3, "next");
+    const result = selectEligibleEvents([late, sameSlot, nextMorning], Date.parse("2026-12-01T00:00:00Z"));
+    assert.equal(result.events.map(({ event }) => event.id).join(","), "late,next");
+    assert.equal(result.skipped.sameVenueAndTime, 1);
+});
+
+test("an overnight show parsed from notes lands the morning after the doors date", () => {
+    const { resolveEventSchedule } = loadSync(() => { throw new Error("unexpected request"); });
+    // Notes name the show, and start is the doors instant (Friday 11:00 PM EST).
+    const fromDoorsStart = resolveEventSchedule({
+        id: "notes-doors",
+        name: "Notes late",
+        pleaseNote: "11:00 PM doors / 12:30 AM show",
+        dates: {
+            timezone: "America/New_York",
+            start: { dateTime: "2026-12-12T04:00:00Z", localDate: "2026-12-11", localTime: "23:00:00" },
+        },
+    });
+    assert.equal(fromDoorsStart.doorsLabel, "11:00 PM");
+    assert.equal(fromDoorsStart.showLabel, "12:30 AM");
+    assert.equal(fromDoorsStart.eventDate, "2026-12-12T05:30:00.000Z");
+    assert.equal(fromDoorsStart.description, "Doors 11:00 PM \u00b7 Show 12:30 AM ET");
+
+    // When start.dateTime is already Saturday 12:30 AM, the notes must not push it another day.
+    const alreadyShow = resolveEventSchedule({
+        id: "notes-show",
+        name: "Notes late",
+        info: "Doors at 11:00 PM. Show at 12:30 AM.",
+        dates: {
+            timezone: "America/New_York",
+            start: { dateTime: "2026-12-12T05:30:00Z", localDate: "2026-12-12", localTime: "00:30:00" },
+        },
+    });
+    assert.equal(alreadyShow.doorsLabel, "11:00 PM");
+    assert.equal(alreadyShow.showLabel, "12:30 AM");
+    assert.equal(alreadyShow.eventDate, "2026-12-12T05:30:00.000Z");
+});
+
+test("an unparsable start dateTime falls back to the local date and time", () => {
+    const { resolveEventSchedule, selectEligibleEvents } = loadSync(() => { throw new Error("unexpected request"); });
+    const schedule = resolveEventSchedule({
+        id: "bad",
+        name: "Bad instant",
+        dates: {
+            timezone: "America/New_York",
+            start: { dateTime: "not-a-date", localDate: "2026-12-11", localTime: "20:30:00" },
+        },
+    });
+    assert.equal(schedule.eventDate, "2026-12-12T01:30:00.000Z");
+    assert.equal(schedule.description, null);
+
+    const bad = show("Bad instant", "Bogart's", "not-a-date", 1, "bad");
+    bad.event.dates.start.localDate = "2026-12-11";
+    bad.event.dates.start.localTime = "20:30:00";
+    const good = show("Good bill", "Southgate House", "2026-12-13T01:30:00Z", 2, "good");
+    const result = selectEligibleEvents([bad, good], Date.parse("2026-12-01T00:00:00Z"));
+    assert.equal(result.events.map(({ event }) => event.id).join(","), "bad,good");
+    assert.equal(result.skipped.notFuture, 0);
+});
+
+test("stale generated schedule descriptions are cleared and other notes are kept", () => {
+    const { chooseScheduleDescription, applyScheduleDescription } = loadSync(() => { throw new Error("unexpected request"); });
+    const generated = "Doors 7:00 PM \u00b7 Show 8:00 PM ET";
+    const written = (generatedDescription, existing) => {
+        const row = { title: "Show" };
+        applyScheduleDescription(row, generatedDescription, existing);
+        return row;
+    };
+
+    assert.equal(chooseScheduleDescription(null, generated), null);
+    assert.deepEqual(written(null, generated), { title: "Show", description: null });
+    assert.deepEqual(written(null, "Doors 11:00 PM"), { title: "Show", description: null });
+    assert.deepEqual(written(null, "Show 12:30 AM ET"), { title: "Show", description: null });
+
+    const human = "All ages. The bar is 21+.";
+    assert.equal(chooseScheduleDescription(null, human), undefined);
+    assert.deepEqual(written(null, human), { title: "Show" });
+    assert.deepEqual(written(null, "Doors 7:00 PM \u00b7 Show 8:00 PM ET. Bring a jacket."), { title: "Show" });
+
+    const rescheduled = "Rescheduled to Friday. Doors 7:00 PM \u00b7 Show 8:00 PM ET";
+    assert.equal(chooseScheduleDescription(null, rescheduled), rescheduled);
+    assert.equal(chooseScheduleDescription("Doors 8:00 PM \u00b7 Show 9:00 PM ET", rescheduled), rescheduled);
+    assert.deepEqual(written(null, rescheduled), { title: "Show", description: rescheduled });
+
+    const fresh = "Doors 8:00 PM \u00b7 Show 9:00 PM ET";
+    assert.equal(chooseScheduleDescription(fresh, generated), fresh);
+    assert.equal(written(fresh, generated).description, fresh);
 });
