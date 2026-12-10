@@ -195,10 +195,17 @@ function clockAfter(left: ClockTime, right: ClockTime): boolean {
 }
 
 /**
- * Ticketmaster's start.dateTime is often doors time (especially Live Nation rooms
- * like Bogart's). Prefer an explicit SHOW time from pleaseNote/info, or start.dateTime
- * when dates.access is clearly the doors window. Times are interpreted in the event
- * timezone, defaulting to America/New_York so EST/EDT is handled automatically.
+ * Ticketmaster's start fields are one instant: localDate, localTime, and dateTime
+ * agree, and dateTime is absolute. dates.access.startDateTime is when the fan can
+ * get in, earlier than that start. A 30 minute to 3 hour gap, with no clock in the
+ * notes, means access is doors and start is the show — including 11:00 PM doors and
+ * a 12:30 AM start the next morning. That start is already the right instant.
+ *
+ * pleaseNote/info is the other shape (Live Nation rooms like Bogart's): start is
+ * often doors, and the show clock is only in the text. Place that clock on the
+ * start's local date, and roll it to the next local date when it is after midnight
+ * relative to doors. Do not roll when the show clock is already the start instant;
+ * localDate is that morning already, and another day lands the show 24 hours late.
  */
 function resolveEventSchedule(event: TicketmasterEvent): {
   eventDate: string | null;
@@ -233,16 +240,21 @@ function resolveEventSchedule(event: TicketmasterEvent): {
     return { hour, minute, label: formatClock(hour, minute) };
   };
 
+  const startClock = start.dateTime ? clockFromInstant(start.dateTime) : null;
   if (!doors && accessLooksLikeDoors && accessStart) doors = clockFromInstant(accessStart);
-  if (!show && accessLooksLikeDoors && start.dateTime) show = clockFromInstant(start.dateTime);
+  if (!show && accessLooksLikeDoors && startClock) show = startClock;
+  // The show clock was copied from start, or the notes name that same clock.
+  // start.dateTime is already the show, so rebuilding it would apply the midnight
+  // roll a second time.
+  const showIsStartInstant = Boolean(show && startClock && show.hour === startClock.hour && show.minute === startClock.minute);
 
   let localDate = start.localDate || (start.dateTime ? localDateFromInstant(start.dateTime, timeZone) : null);
-  if (show && doors && !clockAfter(show, doors) && show.hour < 12 && doors.hour >= 12) {
+  if (!showIsStartInstant && show && doors && !clockAfter(show, doors) && show.hour < 12 && doors.hour >= 12) {
     localDate = localDate ? addOneDay(localDate) : localDate;
   }
 
   let eventDate = start.dateTime && Number.isFinite(Date.parse(start.dateTime)) ? new Date(start.dateTime).toISOString() : null;
-  if (show && localDate) {
+  if (!showIsStartInstant && show && localDate) {
     const iso = zonedLocalToIso(localDate, show.hour, show.minute, timeZone);
     if (iso) eventDate = iso;
   } else if (!eventDate && start.localDate && start.localTime) {
@@ -505,9 +517,31 @@ function ticketEventId(url?: string | null): string | null {
   }
 }
 
-function chooseScheduleDescription(generated: string | null, existing: string | null | undefined): string | undefined {
+/** "Doors 7:00 PM · Show 8:00 PM ET", or either half, exactly as this sync writes it. */
+function isSyncGeneratedSchedule(text: string): boolean {
+  const clock = "(?:1[0-2]|[1-9]):[0-5]\\d [AP]M";
+  return new RegExp(`^(?:Doors ${clock}(?: \u00b7 Show ${clock} ET)?|Show ${clock} ET)$`).test(text);
+}
+
+/**
+ * Undefined leaves the stored description alone (a human note, or nothing to clear).
+ * Null clears a stale schedule line this sync wrote. Anything mentioning a
+ * reschedule is kept, including when it also contains a generated schedule line.
+ */
+function chooseScheduleDescription(generated: string | null, existing: string | null | undefined): string | null | undefined {
   if (existing && /rescheduled/i.test(existing)) return existing;
-  return generated ?? undefined;
+  if (generated) return generated;
+  if (existing && isSyncGeneratedSchedule(existing)) return null;
+  return undefined;
+}
+
+function applyScheduleDescription(
+  row: Record<string, unknown>,
+  generated: string | null,
+  existing: string | null | undefined,
+): void {
+  const description = chooseScheduleDescription(generated, existing);
+  if (description !== undefined) row.description = description;
 }
 
 /**
@@ -641,7 +675,6 @@ async function handler(req: Request) {
       }
 
       const existing = await findExistingSyncedEvent(supabase, event, venueId, eventDate);
-      const description = chooseScheduleDescription(schedule.description, existing?.description);
       const row: Record<string, unknown> = {
           title: event.name,
           artist_name: event.name,
@@ -654,7 +687,7 @@ async function handler(req: Request) {
           hero_image_url: pickHeroImage(event.images),
           ticketmaster_relevance_rank: event.classifications?.[0]?.segment?.name?.toLowerCase() === "music" ? null : relevanceRank,
       };
-      if (description) row.description = description;
+      applyScheduleDescription(row, schedule.description, existing?.description);
       const { error } = existing
         ? await supabase.from("events").update(row).eq("id", existing.id)
         : await supabase.from("events").upsert(row, { onConflict: "title,event_date" });
