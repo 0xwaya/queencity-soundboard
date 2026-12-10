@@ -228,6 +228,7 @@ function resolveEventSchedule(event: TicketmasterEvent): {
   const accessLooksLikeDoors = Number.isFinite(gapMs) && gapMs >= 30 * 60 * 1000 && gapMs <= 3 * 60 * 60 * 1000;
 
   const clockFromInstant = (iso: string): ClockTime | null => {
+    if (!Number.isFinite(Date.parse(iso))) return null;
     const parts = new Intl.DateTimeFormat("en-US", {
       timeZone,
       hour: "2-digit",
@@ -240,7 +241,7 @@ function resolveEventSchedule(event: TicketmasterEvent): {
     return { hour, minute, label: formatClock(hour, minute) };
   };
 
-  const startClock = start.dateTime ? clockFromInstant(start.dateTime) : null;
+  const startClock = Number.isFinite(startMs) && start.dateTime ? clockFromInstant(start.dateTime) : null;
   if (!doors && accessLooksLikeDoors && accessStart) doors = clockFromInstant(accessStart);
   if (!show && accessLooksLikeDoors && startClock) show = startClock;
   // The show clock was copied from start, or the notes name that same clock.
@@ -253,7 +254,7 @@ function resolveEventSchedule(event: TicketmasterEvent): {
     localDate = localDate ? addOneDay(localDate) : localDate;
   }
 
-  let eventDate = start.dateTime && Number.isFinite(Date.parse(start.dateTime)) ? new Date(start.dateTime).toISOString() : null;
+  let eventDate = Number.isFinite(startMs) ? new Date(startMs).toISOString() : null;
   if (!showIsStartInstant && show && localDate) {
     const iso = zonedLocalToIso(localDate, show.hour, show.minute, timeZone);
     if (iso) eventDate = iso;

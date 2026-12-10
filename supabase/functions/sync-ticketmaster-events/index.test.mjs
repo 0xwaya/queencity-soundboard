@@ -249,6 +249,28 @@ test("an overnight show parsed from notes lands the morning after the doors date
     assert.equal(alreadyShow.eventDate, "2026-12-12T05:30:00.000Z");
 });
 
+test("an unparsable start dateTime falls back to the local date and time", () => {
+    const { resolveEventSchedule, selectEligibleEvents } = loadSync(() => { throw new Error("unexpected request"); });
+    const schedule = resolveEventSchedule({
+        id: "bad",
+        name: "Bad instant",
+        dates: {
+            timezone: "America/New_York",
+            start: { dateTime: "not-a-date", localDate: "2026-12-11", localTime: "20:30:00" },
+        },
+    });
+    assert.equal(schedule.eventDate, "2026-12-12T01:30:00.000Z");
+    assert.equal(schedule.description, null);
+
+    const bad = show("Bad instant", "Bogart's", "not-a-date", 1, "bad");
+    bad.event.dates.start.localDate = "2026-12-11";
+    bad.event.dates.start.localTime = "20:30:00";
+    const good = show("Good bill", "Southgate House", "2026-12-13T01:30:00Z", 2, "good");
+    const result = selectEligibleEvents([bad, good], Date.parse("2026-12-01T00:00:00Z"));
+    assert.equal(result.events.map(({ event }) => event.id).join(","), "bad,good");
+    assert.equal(result.skipped.notFuture, 0);
+});
+
 test("stale generated schedule descriptions are cleared and other notes are kept", () => {
     const { chooseScheduleDescription, applyScheduleDescription } = loadSync(() => { throw new Error("unexpected request"); });
     const generated = "Doors 7:00 PM \u00b7 Show 8:00 PM ET";
